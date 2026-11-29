@@ -133,6 +133,11 @@ export class GateFuturesAdapter extends GateAdapter {
         });
       }
     } else if (msg.channel === "futures.public_liquidates" && msg.event === "update") {
+      // Kept because it costs nothing, but the channel does not deliver: on
+      // 2026-11-29 it acked with status "success" and pushed 0 updates in 90 s
+      // while futures.trades pushed 273, and 0 over 12 min while Gate's REST
+      // /futures/usdt/liq_orders reported 80.1 BTC_USDT liquidations per hour.
+      // That is why gate-futures is absent from LIQUIDATION_FEED_VENUES.
       // A liquidation is a forced close: negative size sells, i.e. a long was liquidated.
       for (const l of msg.result as Array<{ contract: string; price: number | string; size: number; time_ms: number }>) {
         if (l.contract !== this.symbol) continue;
