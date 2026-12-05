@@ -20,8 +20,12 @@ import {
   summarizeLiquidations,
 } from "@/lib/engine/derivatives";
 import { venueSummary } from "@/lib/engine/venues";
+import { isStockSymbol, stockFor, stockTicker, usMarketSession } from "@/lib/config/stocks";
 import type { FlowBar, FootprintCandle, FootprintLevel, Timeframe, Venue } from "@/lib/types/market";
+import { summarizeSpotPerp } from "@/lib/engine/spotPerpCvd";
+import { buildFlowFrame, buildFundingFrame, buildLiquidationFrame, buildLiquidityFrame, type SurfaceFrame } from "@/lib/engine/surfaces";
 import type { LiveMarket } from "./market";
+import type { SpotPerpStream } from "./spotperp";
 
 // ─── number / time formatting ─────────────────────────────────
 /** Round to `sig` significant digits; null for non-finite. */
@@ -57,15 +61,48 @@ function pricer(market: LiveMarket) {
 }
 
 // ─── common header ────────────────────────────────────────────
+/** "BTCUSDT" → "BTC", "TSLA.US" → "TSLA". */
+export function baseOf(symbol: string): string {
+  return isStockSymbol(symbol) ? stockTicker(symbol) : symbol.replace(/USDT$/, "");
+}
+
+/** Where the US cash session is: stock perps trade 24/7, but liquidity and the index follow it. */
+export function usSessionView(now = Date.now()) {
+  const session = usMarketSession(now);
+  return {
+    phase: session.phase,
+    label: session.label,
+    ...(session.reason ? { reason: session.reason } : {}),
+    ...(session.earlyClose ? { early_close: true } : {}),
+    next_change: iso(session.nextChange),
+  };
+}
+
+/** Stock perps only: what the stock is and where the US session stands. */
+export function stockInfo(symbol: string) {
+  const stock = stockFor(symbol);
+  if (!stock) return null;
+  return {
+    asset_class: "us_stock_perp",
+    ticker: stock.ticker,
+    name: stock.name || stock.ticker,
+    kind: stock.kind,
+    us_session: usSessionView(),
+    note: "A USDT-margined perpetual tracking a US stock or ETF. It trades around the clock, but liquidity and the index price follow the US cash session.",
+  };
+}
+
 export function header(market: LiveMarket) {
   const s = market.state;
   const age = Math.round(market.ageMs / 1000);
+  const stock = stockInfo(market.spec.symbol);
   return {
     market: {
       symbol: market.spec.symbol,
       market_type: market.spec.marketType,
       venue_selection: market.spec.selection,
       venues: market.spec.venues,
+      ...(stock ?? {}),
     },
     as_of: iso(s.marketClock || Date.now()),
     streaming_since: iso(market.startedAt),
@@ -858,5 +895,128 @@ export function scanRow(m: LiveMarket, last = referenceLast(m)?.price) {
     liquidations_5m_usd: Math.round(liq.longNotional + liq.shortNotional),
     big_prints_5m: s.bigTrades.filter((b) => b.timestamp >= t - 5 * 60_000).length,
     live_venues: m.connections().filter((c) => c.status === "live").length + "/" + m.spec.venues.length,
+  };
+}
+
+// ─── spot vs perp CVD ─────────────────────────────────────────
+export function spotPerpView(stream: SpotPerpStream, intervalSeconds: number, bars: number) {
+  const points = stream.tracker.points(intervalSeconds);
+  const recent = points.slice(-bars);
+  const end = points[points.length - 1]?.time ?? 0;
+  const windows: Record<string, unknown> = {};
+  for (const [label, ms] of [["1m", 60_000], ["5m", 300_000], ["15m", 900_000], ["60m", 3_600_000]] as const) {
+    const s = summarizeSpotPerp(points, ms);
+    windows[label] = {
+      spot_delta_usd: Math.round(s.spotDelta),
+      perp_delta_usd: Math.round(s.perpDelta),
+      spot_volume_usd: Math.round(s.spotVolume),
+      perp_volume_usd: Math.round(s.perpVolume),
+      spot_share_pct: s.spotShare === null ? null : fixed(s.spotShare * 100, 1),
+      leader: s.leader,
+      agreement: s.agreement,
+    };
+  }
+  const age = Math.round(stream.ageMs / 1000);
+  const last = points[points.length - 1];
+  return {
+    symbol: stream.symbol,
+    as_of: iso(end || Date.now()),
+    streaming_since: iso(stream.startedAt),
+    stream_age_s: age,
+    warming_up: age < 60,
+    spot_venues: stream.spotVenues,
+    perp_venues: stream.perpVenues,
+    connections: stream.connections().map((c) => ({ venue: c.venue, market_type: c.market_type === "perpetual" ? "perp" : "spot", status: c.status })),
+    totals: last ? { spot_cvd_usd: Math.round(last.spotCvd), perp_cvd_usd: Math.round(last.perpCvd), spot_cvd: usd(last.spotCvd), perp_cvd: usd(last.perpCvd) } : null,
+    windows,
+    reading: "Deltas are aggressive buy − sell in USD notional, summed across venues. leader: the market whose net delta is ≥1.5× the other's. Spot-led moves are usually real demand; perp-led moves are leverage that can unwind. diverging means spot and perps push opposite ways.",
+    interval_seconds: intervalSeconds,
+    columns: ["time", "price", "spot_delta", "perp_delta", "spot_volume", "perp_volume", "spot_cvd", "perp_cvd"],
+    rows: recent.map((b) => [iso(b.time), sig(b.price, 8), Math.round(b.spotDelta), Math.round(b.perpDelta), Math.round(b.spotVolume), Math.round(b.perpVolume), Math.round(b.spotCvd), Math.round(b.perpCvd)]),
+  };
+}
+
+// ─── 3D surfaces ──────────────────────────────────────────────
+export type SurfaceArg = "liquidity" | "liquidation" | "funding" | "funding_premium" | "flow_doi" | "flow_volume" | "flow_delta";
+
+/** Downsample a surface frame to at most `maxCols` × `maxRows`, newest column last. */
+function compactFrame(frame: SurfaceFrame, maxCols: number, maxRows: number, sumRows: boolean, sumCols: boolean) {
+  const first = Math.min(frame.firstCol, frame.cols);
+  const live = frame.cols - first;
+  const cols = Math.min(maxCols, live);
+  const rows = Math.min(maxRows, frame.rows);
+  const dt = (frame.t1 - frame.t0) / frame.cols;
+  const times: (string | null)[] = [];
+  const values: (number | null)[][] = [];
+  for (let c = 0; c < cols; c++) {
+    const c0 = first + Math.floor((c * live) / cols);
+    const c1 = first + Math.floor(((c + 1) * live) / cols); // exclusive
+    times.push(iso(frame.t0 + c1 * dt));
+    const row: (number | null)[] = [];
+    for (let r = 0; r < rows; r++) {
+      const r0 = Math.floor((r * frame.rows) / rows);
+      const r1 = Math.floor(((r + 1) * frame.rows) / rows);
+      // Summed surfaces add up their cells; state surfaces take the latest column and middle row.
+      const mid = Math.floor((r0 + r1 - 1) / 2);
+      const [rFrom, rTo] = sumRows ? [r0, r1] : [mid, mid + 1];
+      let acc = 0, n = 0;
+      for (let cc = sumCols ? c0 : c1 - 1; cc < c1; cc++) {
+        for (let rr = rFrom; rr < rTo; rr++) {
+          const v = frame.values[cc * frame.rows + rr];
+          if (Number.isFinite(v)) { acc += v; n++; }
+        }
+      }
+      row.push(n ? sig(acc, 4) : null);
+    }
+    values.push(row);
+  }
+  const rowValues = Array.from({ length: rows }, (_, r) => {
+    const r0 = Math.floor((r * frame.rows) / rows);
+    const r1 = Math.floor(((r + 1) * frame.rows) / rows);
+    return sumRows ? (frame.rowValues[r0] + frame.rowValues[r1 - 1]) / 2 : frame.rowValues[Math.floor((r0 + r1 - 1) / 2)];
+  });
+  return { times, rowValues, values };
+}
+
+export function surfaceView(market: LiveMarket, kind: SurfaceArg, minutes: number, maxCols: number, maxRows: number, extent?: number) {
+  const engine = market.manager.surfaces;
+  const now = engine.lastTime || market.state.marketClock || Date.now();
+  const spec = { windowMs: minutes * 60_000, now };
+  const p = pricer(market);
+  const base = { ...header(market), surface: kind, window_minutes: minutes, samples: engine.liquidity.size, sample_interval_s: 1 };
+  if (kind === "liquidity") {
+    const band = extent ?? 50;
+    const frame = buildLiquidityFrame(engine, { ...spec, bandBps: band });
+    const g = compactFrame(frame, maxCols, maxRows, false, false);
+    return { ...base, axes: { x: "time", y: "distance from mid (bps; negative = bids)", z: "cumulative resting notional (USD) from the mid out to that distance" }, band_bps: band, row_bps: g.rowValues.map((v) => fixed(v, 1)), columns: g.times, values: g.values };
+  }
+  if (kind === "liquidation") {
+    const rangePct = extent ?? 5;
+    const frame = buildLiquidationFrame(engine, { ...spec, rangePct });
+    const g = compactFrame(frame, maxCols, maxRows, true, false);
+    return {
+      ...base,
+      axes: { x: "time", y: "price", z: "estimated liquidation notional (USD) waiting at that price" },
+      note: "Built live from this stream's open-interest changes and the leverage-tier model since the stream started. For a longer, Binance-history-based map call get_liquidation_levels.",
+      range_pct: rangePct,
+      row_prices: g.rowValues.map((v) => p(v)),
+      columns: g.times,
+      values: g.values,
+    };
+  }
+  if (kind === "funding" || kind === "funding_premium") {
+    const { frame, venues } = buildFundingFrame(engine, { ...spec, metric: kind === "funding" ? "apr" : "premium" });
+    const g = compactFrame(frame, maxCols, frame.rows, false, false);
+    return { ...base, axes: { x: "time", y: "venue", z: kind === "funding" ? "annualized funding (%)" : "mark − index premium (bps)" }, row_venues: venues, columns: g.times, values: venues.length ? g.values : [] };
+  }
+  const metric = kind === "flow_doi" ? "doi" : kind === "flow_volume" ? "volume" : "delta";
+  const frame = buildFlowFrame(engine, { ...spec, metric, cumulative: false });
+  const g = compactFrame(frame, maxCols, maxRows, true, true);
+  return {
+    ...base,
+    axes: { x: "time", y: "price", z: metric === "doi" ? "open-interest change (USD notional) attributed to the price traded" : metric === "volume" ? "traded notional (USD)" : "aggressive buy − sell notional (USD)" },
+    row_prices: g.rowValues.map((v) => p(v)),
+    columns: g.times,
+    values: g.values,
   };
 }

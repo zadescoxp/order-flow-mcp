@@ -3,7 +3,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { LiveMarket, mergeCandles } from "../src/market";
 import { resolveMarket } from "../src/resolve";
-import { bigTradesView, flowSeriesView, footprintView, orderBookView, snapshotView, tradesView, volumeProfileView } from "../src/views";
+import { bigTradesView, flowSeriesView, footprintView, header, orderBookView, snapshotView, spotPerpView, surfaceView, tradesView, volumeProfileView } from "../src/views";
+import { SpotPerpStream, spotPerpSymbol } from "../src/spotperp";
 import type { NormalizedOrderBook, NormalizedTrade, Venue } from "@/lib/types/market";
 
 const T0 = Date.UTC(2026, 0, 1, 12, 0, 0);
@@ -129,5 +130,51 @@ describe("referenceLast", () => {
     expect(s.price.last).toBe(100_000);
     expect(s.price.last_print).toBe(99_950);
     expect(s.price.last_print_venue).toBe("deribit");
+  });
+});
+
+describe("surfaces, spot/perp flow and stock headers", () => {
+  it("builds the liquidity and flow surfaces from replayed seconds", () => {
+    const m = offlineMarket();
+    feed(m);
+    const liq = surfaceView(m, "liquidity", 5, 10, 11, 50) as { columns: unknown[]; values: (number | null)[][]; row_bps: number[] };
+    expect(liq.columns.length).toBeGreaterThan(0);
+    expect(liq.columns.length).toBeLessThanOrEqual(10);
+    expect(liq.row_bps[0]).toBeLessThan(0);
+    expect(liq.row_bps[liq.row_bps.length - 1]).toBeGreaterThan(0);
+    expect(liq.values.at(-1)!.some((v) => v !== null && v > 0)).toBe(true);
+    const flow = surfaceView(m, "flow_delta", 5, 6, 8) as { values: (number | null)[][] };
+    const total = flow.values.flat().reduce<number>((a, v) => a + (v ?? 0), 0);
+    expect(total).toBeGreaterThan(0); // buyers dominate the feed
+  });
+
+  it("splits spot and perp CVD and names the leader", () => {
+    const stream = new SpotPerpStream(spotPerpSymbol("btc"), false);
+    for (let s = 0; s < 120; s++) {
+      const at = T0 + s * 1000;
+      stream.add({ ...trade(at, 100_000, 0.5, "buy", "binance-spot"), marketType: "spot" });
+      stream.add({ ...trade(at, 100_000, 0.1, "sell", "bybit-futures"), marketType: "perpetual" });
+    }
+    const v = spotPerpView(stream, 60, 10);
+    expect(v.rows).toHaveLength(2);
+    expect(v.totals!.spot_cvd_usd).toBe(6_000_000);
+    expect(v.totals!.perp_cvd_usd).toBe(-1_200_000);
+    expect((v.windows["5m"] as { leader: string; agreement: string }).leader).toBe("spot");
+    expect((v.windows["5m"] as { agreement: string }).agreement).toBe("diverging");
+  });
+
+  it("rejects a spot/perp split for stocks and spot-only coins", () => {
+    expect(() => spotPerpSymbol("TSLA")).toThrow(/no spot market/);
+    expect(() => spotPerpSymbol("NOTACOIN")).toThrow(/catalog/);
+  });
+
+  it("labels stock perps with the US session", () => {
+    const m = new LiveMarket(resolveMarket("NVDA"), false);
+    markets.push(m);
+    const h = header(m).market as Record<string, unknown>;
+    expect(h.symbol).toBe("NVDA.US");
+    expect(h.asset_class).toBe("us_stock_perp");
+    expect(h.name).toBe("NVIDIA");
+    expect(["pre", "regular", "after", "overnight", "closed"]).toContain((h.us_session as { phase: string }).phase);
   });
 });

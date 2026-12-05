@@ -40,3 +40,23 @@ describe("resolveMarket", () => {
     expect(resolveMarket("btc", "okx").key).not.toBe(resolveMarket("btc").key);
   });
 });
+
+describe("US stock perpetuals", () => {
+  it("resolves tickers and the .US namespace to the stock perp", () => {
+    expect(resolveMarket("TSLA").symbol).toBe("TSLA.US");
+    expect(resolveMarket("tsla.us").symbol).toBe("TSLA.US");
+    expect(resolveMarket("nvda-stock").symbol).toBe("NVDA.US");
+    expect(normalizeSymbol("SPY.US")).toBe("SPY.US");
+    expect(resolveMarket("TSLA", "hyperliquid").venues).toEqual(["hyperliquid"]);
+    expect(resolveMarket("NVDA").venues).toContain("binance-futures");
+  });
+
+  it("keeps crypto first when a ticker is both", () => {
+    expect(resolveMarket("QNT").symbol).toBe("QNTUSDT");
+  });
+
+  it("refuses spot and unlisted stocks", () => {
+    expect(() => resolveMarket("TSLA", "all", "spot")).toThrow(/only as a perpetual/);
+    expect(() => resolveMarket("ZZZZ.US")).toThrow(/not a listed US stock/);
+  });
+});
