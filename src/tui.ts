@@ -96,7 +96,7 @@ interface Column {
 }
 
 const COLUMNS: Column[] = [
-  { title: "TICKER", width: 10, priority: 0, align: "l", draw: (r, w) => cell(r.base, 5, AMBER, "l", BG, true) + cell(r.market_type === "perp" ? "PERP" : "SPOT", w - 5, DIM) },
+  { title: "TICKER", width: 10, priority: 0, align: "l", draw: (r, w) => cell(r.base, 5, AMBER, "l", BG, true) + cell(r.stock ? "STK" : r.market_type === "perp" ? "PERP" : "SPOT", w - 5, DIM) },
   {
     title: "LAST", width: 13, priority: 0, align: "r",
     draw: (r, w, view, now) => {

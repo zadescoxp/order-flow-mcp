@@ -1,7 +1,7 @@
 {
   "name": "order-flow-mcp",
   "version": "0.1.0",
-  "description": "MCP server that gives any AI agent live crypto order flow: footprint, CVD, volume profile, aggregated order books, big prints, liquidations, open interest, funding, absorption and icebergs across 10 exchanges.",
+  "description": "MCP server that gives any AI agent live crypto order flow: footprint, CVD, volume profile, aggregated order books, big prints, liquidations, open interest, funding, absorption and icebergs across 10 exchanges, for crypto and US stock perpetuals.",
   "type": "module",
   "bin": {
     "order-flow-mcp": "dist/index.js"

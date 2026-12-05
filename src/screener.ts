@@ -6,11 +6,12 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { spawn } from "node:child_process";
 import { assetFor } from "@/lib/config/instruments";
+import { stockFor } from "@/lib/config/stocks";
 import { getTickDecimals } from "@/lib/engine/orderFlowEngine";
 import { summarizeLiquidations } from "@/lib/engine/derivatives";
 import type { LiveMarket, MarketHub } from "./market";
 import { SCREENER_PAGE } from "./screener-page";
-import { cascadeNow, fixed, referenceLast, scanRow, sig } from "./views";
+import { baseOf, cascadeNow, fixed, referenceLast, scanRow, sig } from "./views";
 
 export const SCREENER_WINDOWS = { "15m": 15 * 60_000, "1h": 60 * 60_000, "4h": 4 * 60 * 60_000, session: 0 } as const;
 export type ScreenerWindow = keyof typeof SCREENER_WINDOWS;
@@ -61,15 +62,17 @@ export function screenerRow(market: LiveMarket, windowMs: number) {
   const scan = scanRow(market, last ?? undefined);
   const t = s.marketClock || Date.now();
   const liq = summarizeLiquidations(s.liquidations, t - 5 * 60_000);
-  const base = market.spec.symbol.replace(/USDT$/, "");
+  const base = baseOf(market.spec.symbol);
   const asset = assetFor(market.spec.symbol);
+  const stock = stockFor(market.spec.symbol);
   const decimals = Math.min(8, getTickDecimals(market.manager.tickSize || 0.01));
   const baseline = spark?.base ?? null;
   return {
     key: market.spec.key,
     base,
-    name: asset?.name ?? base,
-    color: asset?.color ?? "#888",
+    name: asset?.name ?? (stock?.name || base),
+    color: asset?.color ?? (stock ? "#5b8def" : "#888"),
+    ...(stock ? { stock: true } : {}),
     market_type: market.spec.marketType === "perpetual" ? "perp" : "spot",
     venue: market.spec.selection,
     decimals,
@@ -102,7 +105,7 @@ export function screenerEvents(markets: LiveMarket[], limit = 14, windowMs = 15 
   for (const m of markets) {
     const s = m.state;
     const since = (s.marketClock || Date.now()) - windowMs;
-    const base = m.spec.symbol.replace(/USDT$/, "");
+    const base = baseOf(m.spec.symbol);
     for (const b of s.bigTrades.slice(-20)) {
       if (b.timestamp >= since && b.quoteVolume >= 50_000) out.push({ time: b.timestamp, base, kind: "big", side: b.side, text: `${b.side === "buy" ? "Buy" : "Sell"} print ${fixed(b.ratio, 0)}× avg`, usd: b.quoteVolume });
     }

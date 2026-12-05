@@ -130,11 +130,14 @@ npm run inspect          # MCP Inspector UI
 | `get_microstructure_events` | **Absorption** (passive side holds against aggressive flow) and **iceberg** (hidden size refilling) detections |
 | `get_venue_comparison` | Each venue's price premium, volume share and delta, and which exchange leads price (in ms) |
 | `get_liquidity_heatmap` | Resting depth over time within ±1 % of mid, with persistent walls marked pulled, added or held |
+| `get_spot_perp_flow` | **Spot vs perp CVD**: a coin's aggressive flow split by market across every spot and perp venue, per bar and over 1/5/15/60m, with which market leads (spot-led demand vs perp-led leverage) and whether they agree |
+| `get_liquidation_levels` | **Estimated liquidation levels** (heatmap model on Binance klines and open-interest history, 12h–7d): short clusters above price, long clusters below, totals at risk and a price × time grid |
+| `get_surface` | The live once-a-second **surfaces** as compact grids: depth by bps from mid, live liquidation model, funding / premium by venue, and ΔOI, volume or delta by price |
 | `scan_markets` | Screener: rank up to 15 symbols by volume z-score, delta, buy %, VWAP stretch, OI change, liquidations… |
 | `open_screener` | Opens the **live screener** page for the user (see below) and returns its URL |
 | `wait_for` | Blocks until a condition fires on up to 10 markets (price level, % move, **liquidation cascade**, liquidation total, single print ≥ $N, absorption, iceberg) or times out, so the agent reacts in under a second instead of polling |
 | `watch_markets` / `unwatch_market` / `list_active_markets` | Add markets to the watchlist, stop one, or see what is streaming and for how long |
-| `list_markets` | The 120+ supported assets, which venues list each one, and timeframes |
+| `list_markets` | The 120+ crypto assets and 95 US stock / ETF perpetuals, which venues list each one, and timeframes |
 
 There is also an `analyze_order_flow` prompt (a slash command in clients that support MCP prompts).
 
@@ -187,7 +190,7 @@ again to keep watching.
 | --- | --- |
 | Perpetuals | Binance, Bybit, OKX, Bitget, Hyperliquid, Deribit, Gate, KuCoin, Kraken, HTX |
 | Spot | Binance, Coinbase, OKX, Bybit, Bitget, Gate, KuCoin, Kraken, HTX |
-| Also | Gold and silver (XAU/XAG) perpetuals |
+| Also | Gold and silver (XAU/XAG) perpetuals, and **US stock / ETF perpetuals** (TSLA, NVDA, SPY, QQQ… on Binance, Bybit, OKX, Bitget, Gate, KuCoin, HTX and Hyperliquid). Ask for `"TSLA"` or `"TSLA.US"`; a crypto asset wins when a ticker is both. Responses carry the US cash-session phase. |
 
 ## How it works
 

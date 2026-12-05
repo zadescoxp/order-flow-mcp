@@ -1,9 +1,12 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { ALL_ASSETS } from "@/lib/config/instruments";
+import { STOCK_LISTINGS } from "@/lib/config/stockListings";
+import { stockSymbol } from "@/lib/config/stocks";
 import { oiWindowChange, summarizeLiquidations } from "@/lib/engine/derivatives";
 import type { Timeframe, Venue } from "@/lib/types/market";
 import { checkConditions, hasCondition, type Hit, type WaitConditions } from "./alerts";
+import { LIQUIDATION_WINDOWS, liquidationLevelsView, type LiquidationWindow } from "./liqlevels";
 import { MarketHub, type LiveMarket } from "./market";
 import { MarketError, PERP_VENUES, resolveMarket, SPOT_VENUES, TIMEFRAMES } from "./resolve";
 import {
@@ -26,18 +29,22 @@ import {
   sig,
   sigmaFromVwapOf,
   snapshotView,
+  spotPerpView,
+  surfaceView,
   tradesView,
+  usSessionView,
   venuesView,
   volumeProfileView,
 } from "./views";
 
 export const VERSION = "0.1.0";
 
-const INSTRUCTIONS = `Live crypto order-flow data streamed from up to 10 exchanges (Binance, Bybit, OKX, Bitget, Hyperliquid, Deribit, Coinbase, Gate, KuCoin, Kraken, HTX), normalized and aggregated.
+const INSTRUCTIONS = `Live crypto order-flow data streamed from up to 10 exchanges (Binance, Bybit, OKX, Bitget, Hyperliquid, Deribit, Coinbase, Gate, KuCoin, Kraken, HTX), normalized and aggregated. US stock and ETF perpetuals (e.g. "TSLA", "NVDA", "SPY", or "TSLA.US" explicitly) stream the same way.
 
 How to use:
 - Start with get_market_snapshot for a symbol (e.g. "BTC", "ETH", "SOL"). It returns price, session VWAP, delta, CVD windows, volume profile levels, order-book imbalance, open interest, funding, liquidations, big prints, absorption/iceberg events and plain-language signals.
 - Drill down with get_footprint, get_volume_profile, get_order_book, get_flow_series (CVD / volume z-score), get_derivatives, get_liquidations, get_big_trades, get_trades, get_microstructure_events, get_venue_comparison and get_liquidity_heatmap.
+- get_spot_perp_flow splits a coin's CVD into spot and perpetual flow across every venue, and says which market leads. get_liquidation_levels estimates where leveraged positions would be liquidated (a heatmap model on Binance open-interest history). get_surface returns the live once-a-second surfaces (liquidity depth by distance from mid, live liquidation model, funding by venue, ΔOI/volume/delta by price).
 - Use scan_markets to screen several symbols at once.
 - To watch for something (a liquidation cascade, a price level, a big print, a sharp move), call wait_for: it blocks until the condition fires or times out, so you react within a fraction of a second without polling. Call it again to keep watching.
 - When the user wants to see the market live, call open_screener: it opens a page that updates several times a second with prices, sparklines and order-flow stats for every streaming market.
@@ -45,9 +52,9 @@ How to use:
 
 Important: data is live and in-memory, and streams continuously while the server runs. The server's watchlist (BTC, ETH and SOL perpetuals by default) streams from startup; any other market starts streaming the first time it is requested and then keeps streaming. Session statistics cover only the time since a market began streaming (see stream_age_s; warming_up=true for the first minute), so wait before drawing conclusions from a young stream. list_active_markets shows what is streaming and for how long; watch_markets pins more markets. This is market data for analysis only; it cannot place orders.`;
 
-const symbolArg = z.string().describe('Asset or symbol, e.g. "BTC", "ETHUSDT", "SOL-PERP".');
+const symbolArg = z.string().describe('Asset or symbol, e.g. "BTC", "ETHUSDT", "SOL-PERP", or a US stock perp "TSLA" / "TSLA.US" (a crypto asset wins when a ticker is both).');
 const venueArg = z.string().optional().describe('"all" (default, aggregate every venue listing the market) or one exchange: binance, bybit, okx, bitget, hyperliquid, deribit, coinbase, gate, kucoin, kraken, htx.');
-const marketTypeArg = z.enum(["perp", "perpetual", "spot"]).optional().describe('"perp" (default) or "spot".');
+const marketTypeArg = z.enum(["perp", "perpetual", "spot"]).optional().describe('"perp" (default) or "spot". US stocks are perp only.');
 const waitArg = z.number().min(0).max(30).optional().describe("Seconds to wait for first data when a market is not streaming yet (default 10).");
 const marketArgs = { symbol: symbolArg, venue: venueArg, market_type: marketTypeArg, wait_seconds: waitArg };
 
@@ -97,19 +104,30 @@ export function createServer(hub: MarketHub, extras: ServerExtras = {}): McpServ
 
   server.registerTool("list_markets", {
     title: "List markets",
-    description: "Supported crypto assets (plus gold and silver perpetuals), which exchanges list each as perpetual or spot, and timeframes. Filter with query (e.g. 'sol', 'meme').",
-    inputSchema: { query: z.string().optional().describe("Case-insensitive filter on ticker or name."), limit: z.number().int().min(1).max(500).optional() },
+    description: "Supported markets: crypto assets (plus gold and silver perpetuals) and US stock / ETF perpetuals, which exchanges list each as perpetual or spot, and timeframes. Filter with query (e.g. 'sol', 'meme', 'nvidia') and kind.",
+    inputSchema: {
+      query: z.string().optional().describe("Case-insensitive filter on ticker, name or kind."),
+      kind: z.enum(["all", "crypto", "stocks"]).optional().describe('"all" (default), "crypto" or "stocks" (US stock and ETF perpetuals).'),
+      limit: z.number().int().min(1).max(500).optional(),
+    },
     annotations: { readOnlyHint: true },
-  }, async ({ query, limit }) => {
+  }, async ({ query, kind, limit }) => {
     const q = query?.trim().toLowerCase();
-    const assets = ALL_ASSETS.filter((a) => !q || a.base.toLowerCase().includes(q) || a.name.toLowerCase().includes(q));
+    const match = (...fields: string[]) => !q || fields.some((f) => f.toLowerCase().includes(q));
+    const rows: (string | null)[][] = [];
+    if (kind !== "stocks") {
+      for (const a of ALL_ASSETS) if (match(a.base, a.name, a.kind)) rows.push([`${a.base}USDT`, a.name, a.kind, a.perp.join(","), a.spot.join(",")]);
+    }
+    const stocks = kind !== "crypto" ? STOCK_LISTINGS.filter((st) => match(st.ticker, st.name, st.kind, "stock")) : [];
+    for (const st of stocks) rows.push([stockSymbol(st.ticker), st.name || st.ticker, `us-${st.kind}`, Object.keys(st.venues).join(","), ""]);
     return json({
-      count: assets.length,
+      count: rows.length,
       columns: ["symbol", "name", "kind", "perp_venues", "spot_venues"],
-      assets: assets.slice(0, limit ?? 200).map((a) => [`${a.base}USDT`, a.name, a.kind, a.perp.join(","), a.spot.join(",")]),
+      assets: rows.slice(0, limit ?? 200),
       perp_venues: PERP_VENUES,
       spot_venues: SPOT_VENUES,
       timeframes: TIMEFRAMES,
+      ...(stocks.length ? { us_stocks_note: "US stock perps (kind us-*) are USDT perpetuals that trade 24/7; liquidity and the index follow the US cash session.", us_session: usSessionView() } : {}),
     });
   });
 
@@ -253,6 +271,64 @@ export function createServer(hub: MarketHub, extras: ServerExtras = {}): McpServ
     annotations: readOnly,
   }, async (args) => withMarket(args, (m) => heatmapView(m, args.minutes ?? 10, args.rows ?? 20, args.columns ?? 10)));
 
+  server.registerTool("get_spot_perp_flow", {
+    title: "Spot vs perp CVD",
+    description: "Split a coin's aggressive flow into spot and perpetual cumulative delta (USD notional), summed across every spot and every perp venue that lists it: per-bar deltas and running CVDs, plus 1m/5m/15m/60m windows with which market leads (spot-led = real demand, perp-led = leverage) and whether they agree or diverge. Starts its own stream on first call; history covers only the time since then.",
+    inputSchema: {
+      symbol: z.string().describe('Crypto asset, e.g. "BTC", "ETH", "SOL". Needs both a spot and a perp market.'),
+      interval_seconds: z.number().int().min(1).max(3600).optional().describe("Bar length in seconds (default 60)."),
+      bars: z.number().int().min(1).max(500).optional().describe("Most recent bars (default 30)."),
+      wait_seconds: waitArg,
+    },
+    annotations: readOnly,
+  }, async (args) => {
+    try {
+      const { stream } = hub.openSpotPerp(args.symbol);
+      if (stream.ageMs < 15_000) await stream.waitReady(Math.max(0, (args.wait_seconds ?? 10) * 1000 - stream.ageMs));
+      return json(spotPerpView(stream, args.interval_seconds ?? 60, args.bars ?? 30));
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : String(error));
+    }
+  });
+
+  server.registerTool("get_liquidation_levels", {
+    title: "Estimated liquidation levels",
+    description: "Where leveraged positions would be liquidated, estimated like public liquidation heatmaps from Binance perp klines (taker buy volume) and open-interest history over 12h–7d: the biggest short-liquidation clusters above price (forced buys, upside magnets) and long-liquidation clusters below (forced sells), totals at risk, and a coarse price × time heatmap. A model, not exchange data. Works for any symbol Binance lists as a perp, US stocks included.",
+    inputSchema: {
+      symbol: symbolArg,
+      window: z.enum(Object.keys(LIQUIDATION_WINDOWS) as [LiquidationWindow, ...LiquidationWindow[]]).optional().describe("History window: 12h, 24h (default), 3d or 7d."),
+      levels: z.number().int().min(1).max(20).optional().describe("Clusters listed per side (default 5)."),
+      columns: z.number().int().min(1).max(48).optional().describe("Heatmap time columns (default 12)."),
+    },
+    annotations: readOnly,
+  }, async (args) => {
+    try {
+      const spec = resolveMarket(args.symbol, "all", "perp");
+      return json(await liquidationLevelsView(spec.symbol, args.window ?? "24h", args.levels ?? 5, args.columns ?? 12));
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : String(error));
+    }
+  });
+
+  server.registerTool("get_surface", {
+    title: "Live 3D surfaces",
+    description: "The screener's once-a-second time × Y × Z surfaces for a streaming market, as a compact grid (columns = time, newest last): liquidity (cumulative resting notional by bps from mid), liquidation (live estimated liquidation notional by price from this stream's OI changes), funding / funding_premium (annualized funding % or mark premium bps per venue), flow_doi / flow_volume / flow_delta (ΔOI, traded notional or aggressive delta by price). Holds up to 30 minutes.",
+    inputSchema: {
+      ...marketArgs,
+      surface: z.enum(["liquidity", "liquidation", "funding", "funding_premium", "flow_doi", "flow_volume", "flow_delta"]).describe("Which surface."),
+      minutes: z.number().min(1).max(30).optional().describe("Look-back (default 10, max 30)."),
+      columns: z.number().int().min(1).max(60).optional().describe("Time columns (default 12)."),
+      rows: z.number().int().min(3).max(60).optional().describe("Y rows for price / bps surfaces (default 15)."),
+      extent: z.number().positive().optional().describe("liquidity: band in bps either side of mid (default 50, max 100). liquidation: price range in % either side (default 5)."),
+    },
+    annotations: readOnly,
+  }, async (args) => withMarket(args, (m) => {
+    if (args.surface !== "liquidity" && args.surface !== "flow_volume" && args.surface !== "flow_delta" && m.spec.marketType !== "perpetual") {
+      throw new MarketError(`The ${args.surface} surface needs a perpetual market.`);
+    }
+    return surfaceView(m, args.surface, args.minutes ?? 10, args.columns ?? 12, args.rows ?? 15, args.surface === "liquidity" ? Math.min(100, args.extent ?? 50) : args.extent);
+  }));
+
   server.registerTool("scan_markets", {
     title: "Order-flow screener",
     description: "Screen several markets side by side: price change, 5m delta and buy %, 5m notional, 1m volume z-score, VWAP distance, book imbalance, funding, 5m OI change, 5m liquidations and big prints. Starts streams that are not running yet.",
@@ -353,6 +429,13 @@ export function createServer(hub: MarketHub, extras: ServerExtras = {}): McpServ
       trades: m.state.session?.trades ?? 0,
       last: sig(referenceLast(m)?.price, 8),
       connections: connectionsView(m),
+    })),
+    spot_perp_streams: hub.spotPerpStreams().map((st) => ({
+      symbol: st.symbol,
+      stream_age_s: Math.round(st.ageMs / 1000),
+      idle_s: Math.round((Date.now() - st.lastAccess) / 1000),
+      spot_venues: st.spotVenues,
+      perp_venues: st.perpVenues,
     })),
   }));
 

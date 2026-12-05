@@ -170,7 +170,7 @@ footer { color: var(--muted); font-size: 12px; padding: 18px 0 28px; line-height
     var id = el("div", "id");
     var sym = el("div", "sym");
     var symText = el("span", "", d.base);
-    var tag = el("span", "tag", d.market_type === "perp" ? "PERP" : "SPOT");
+    var tag = el("span", "tag", d.stock ? "STOCK" : d.market_type === "perp" ? "PERP" : "SPOT");
     var badges = el("span");
     sym.append(symText, tag, badges);
     var venue = d.venue.indexOf("all-") === 0 ? "all venues" : d.venue.replace(/-(futures|spot)$/, "");

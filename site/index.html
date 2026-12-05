@@ -157,8 +157,8 @@
   <section class="wrap">
     <div class="stats">
       <div class="stat"><div class="num">10</div><p>exchanges streamed live, with 10 perpetual and 9 spot markets normalized and merged into one view.</p></div>
-      <div class="stat is-default"><div class="num">17</div><p>tools: footprint, CVD, profile, books, OI, funding, liquidations, icebergs and more.</p></div>
-      <div class="stat"><div class="num">124</div><p>crypto assets, from BTC and ETH to the long tail, plus gold and silver perps.</p></div>
+      <div class="stat is-default"><div class="num">22</div><p>tools: footprint, CVD, profile, books, OI, funding, liquidations, icebergs and more.</p></div>
+      <div class="stat"><div class="num">219</div><p>markets: 124 crypto assets, gold and silver, and 95 US stock and ETF perps.</p></div>
       <div class="stat"><div class="num">0</div><p>API keys or exchange accounts needed. Public market data only.</p></div>
     </div>
   </section>
@@ -260,6 +260,9 @@
       <article class="tool"><svg class="ic ic-tile"><use href="#i-ice"/></svg><h3>Absorption &amp; icebergs</h3><p>Spots where passive orders soak up aggressive flow, and hidden size that keeps refilling.</p><q>Is 59k being defended?</q></article>
       <article class="tool"><svg class="ic ic-tile"><use href="#i-route"/></svg><h3>Exchange lead / lag</h3><p>Which exchange moves first, price premiums and each venue's share of volume.</p><q>Who's leading price?</q></article>
       <article class="tool"><svg class="ic ic-tile"><use href="#i-heat"/></svg><h3>Liquidity heatmap</h3><p>Resting liquidity over time, and whether big walls were pulled or held.</p><q>Was that wall pulled?</q></article>
+      <article class="tool"><svg class="ic ic-tile"><use href="#i-wave"/></svg><h3>Spot vs perp CVD</h3><p>Delta split by market across every exchange, and whether spot or leverage is leading.</p><q>Is this rally spot-led?</q></article>
+      <article class="tool"><svg class="ic ic-tile"><use href="#i-zap"/></svg><h3>Liquidation levels</h3><p>Estimated clusters of leveraged positions above and below price, up to 7 days back.</p><q>Where are the liquidations stacked?</q></article>
+      <article class="tool"><svg class="ic ic-tile"><use href="#i-layers"/></svg><h3>US stock perps</h3><p>TSLA, NVDA, SPY and 90 more stock and ETF perpetuals, with the US session clock.</p><q>How is NVDA trading?</q></article>
       <article class="tool"><svg class="ic ic-tile"><use href="#i-search"/></svg><h3>Screener</h3><p>Rank up to 15 coins by volume spikes, delta, VWAP stretch, OI change and liquidations.</p><q>What's moving right now?</q></article>
     </div>
   </section>
@@ -308,7 +311,7 @@
         </details>
         <details>
           <summary>Which coins are supported?<svg class="ic"><use href="#i-plus"/></svg></summary>
-          <p>124 crypto assets on perpetuals and spot, plus gold and silver perpetuals. Just say “BTC”, “eth”, or “SOL-PERP”; your agent can ask the server for the full list.</p>
+          <p>124 crypto assets on perpetuals and spot, gold and silver perpetuals, and 95 US stock and ETF perpetuals such as TSLA, NVDA and SPY. Just say “BTC”, “eth”, “SOL-PERP” or “TSLA”; your agent can ask the server for the full list.</p>
         </details>
         <details>
           <summary>Can it place trades?<svg class="ic"><use href="#i-plus"/></svg></summary>
