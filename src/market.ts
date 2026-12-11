@@ -7,6 +7,7 @@ import { createTerminalStore, type TerminalStore } from "@/lib/store/terminalSto
 import { getCandleOpenTime } from "@/lib/engine/orderFlowEngine";
 import type { FootprintCandle, FootprintLevel, Timeframe, Venue, VenueConnection } from "@/lib/types/market";
 import { resolveMarket, type MarketSpec } from "./resolve";
+import { SpotPerpStream, spotPerpSymbol } from "./spotperp";
 
 /** Candles are built at 1m; larger timeframes are merged from them on demand. */
 export const BASE_TIMEFRAME: Timeframe = "1m";
@@ -172,6 +173,7 @@ export interface HubOptions {
 
 export class MarketHub {
   private markets = new Map<string, LiveMarket>();
+  private spotPerp = new Map<string, SpotPerpStream>();
   private reaper: ReturnType<typeof setInterval>;
 
   constructor(readonly options: HubOptions) {
@@ -204,6 +206,28 @@ export class MarketHub {
     return { market, created: true };
   }
 
+  /** Get (or start) the spot vs perp CVD stream for a coin. Idle-closed like unpinned markets. */
+  openSpotPerp(symbol: string): { stream: SpotPerpStream; created: boolean } {
+    const resolved = spotPerpSymbol(symbol);
+    const existing = this.spotPerp.get(resolved);
+    if (existing) return { stream: existing.touch(), created: false };
+    const stream = new SpotPerpStream(resolved);
+    this.spotPerp.set(resolved, stream);
+    return { stream, created: true };
+  }
+
+  spotPerpStreams(): SpotPerpStream[] {
+    return [...this.spotPerp.values()];
+  }
+
+  closeSpotPerp(symbol: string): boolean {
+    const stream = this.spotPerp.get(symbol);
+    if (!stream) return false;
+    stream.dispose();
+    this.spotPerp.delete(symbol);
+    return true;
+  }
+
   close(key: string): boolean {
     const market = this.markets.get(key);
     if (!market) return false;
@@ -218,10 +242,14 @@ export class MarketHub {
     for (const market of this.list()) {
       if (!market.pinned && now - market.lastAccess > this.options.idleMs) this.close(market.spec.key);
     }
+    for (const stream of this.spotPerpStreams()) {
+      if (now - stream.lastAccess > this.options.idleMs) this.closeSpotPerp(stream.symbol);
+    }
   }
 
   dispose(): void {
     clearInterval(this.reaper);
     for (const key of [...this.markets.keys()]) this.close(key);
+    for (const symbol of [...this.spotPerp.keys()]) this.closeSpotPerp(symbol);
   }
 }
