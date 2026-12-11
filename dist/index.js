@@ -4150,11 +4150,14 @@ var init_hyperliquid = __esm({
       }
       topics() {
         const coin = this.symbol;
-        return [{ type: "trades", coin }, { type: "l2Book", coin }, { type: "activeAssetCtx", coin }];
+        return [{ type: "trades", coin }, { type: "l2Book", coin, fast: true }, { type: "activeAssetCtx", coin }];
       }
-      /** l2Book pushes full snapshots, so a resubscribe is never needed for gaps. */
+      /**
+       * l2Book pushes full snapshots, so a resubscribe is never needed for gaps. `fast: true` asks for the
+       * roughly 0.5 s cadence; without it the feed arrives about every 12 s. Unsubscribe sends the same objects.
+       */
       bookTopics() {
-        return [{ type: "l2Book", coin: this.symbol }];
+        return [{ type: "l2Book", coin: this.symbol, fast: true }];
       }
       subscribeTopics(client, topics) {
         return client.subscribe(topics);

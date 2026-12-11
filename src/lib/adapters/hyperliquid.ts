@@ -46,10 +46,13 @@ export class HyperliquidAdapter extends SieblyAdapter<WebsocketClient, Websocket
 
   protected topics(): WebsocketSubscription[] {
     const coin = this.symbol;
-    return [{ type: "trades", coin }, { type: "l2Book", coin }, { type: "activeAssetCtx", coin }];
+    return [{ type: "trades", coin }, { type: "l2Book", coin, fast: true }, { type: "activeAssetCtx", coin }];
   }
-  /** l2Book pushes full snapshots, so a resubscribe is never needed for gaps. */
-  protected bookTopics(): WebsocketSubscription[] { return [{ type: "l2Book", coin: this.symbol }]; }
+  /**
+   * l2Book pushes full snapshots, so a resubscribe is never needed for gaps. `fast: true` asks for the
+   * roughly 0.5 s cadence; without it the feed arrives about every 12 s. Unsubscribe sends the same objects.
+   */
+  protected bookTopics(): WebsocketSubscription[] { return [{ type: "l2Book", coin: this.symbol, fast: true }]; }
   protected subscribeTopics(client: WebsocketClient, topics: WebsocketSubscription[]) { return client.subscribe(topics); }
   protected unsubscribeTopics(client: WebsocketClient, topics: WebsocketSubscription[]) { return client.unsubscribe(topics); }
 
