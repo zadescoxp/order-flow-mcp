@@ -109,6 +109,45 @@ describe("mergeCandles", () => {
   });
 });
 
+describe("liquidation feed coverage", () => {
+  it("credits every venue that emits liquidations and weighs the blind spot by volume", () => {
+    // Kraken tags forced closes on its own trade feed, so it is covered.
+    expect(LIQUIDATION_FEED_VENUES.has("kraken-futures")).toBe(true);
+    // Gate has a channel and an adapter for it, but the channel acks and then
+    // delivers nothing, so it must not be advertised as coverage.
+    expect(LIQUIDATION_FEED_VENUES.has("gate-futures")).toBe(false);
+    // Hyperliquid has no public market-wide feed; Bitget publishes none at all.
+    expect(LIQUIDATION_FEED_VENUES.has("hyperliquid")).toBe(false);
+    expect(LIQUIDATION_FEED_VENUES.has("bitget-futures")).toBe(false);
+
+    const spec = resolveMarket("BTC"); // all perp venues
+    const m = new LiveMarket(spec, false);
+    markets.push(m);
+    m.manager.beginReplay(
+      { venue: spec.selection, symbol: spec.symbol, marketType: spec.marketType, timeframe: "1m", imbalanceThreshold: 3, selectedVenues: spec.venues },
+      T0
+    );
+    // 30 % covered (bybit) + 10 % covered (kraken) + 60 % blind (hyperliquid)
+    for (let s = 0; s < 60; s++) {
+      const at = T0 + s * 1000;
+      m.manager.ingest("t", trade(at, 100_000, 0.3, "buy", "bybit-futures"), at);
+      m.manager.ingest("t", trade(at + 100, 100_000, 0.1, "buy", "kraken-futures"), at + 100);
+      m.manager.ingest("t", trade(at + 200, 100_000, 0.6, "buy", "hyperliquid"), at + 200);
+    }
+    m.manager.flushNow();
+
+    const v = liquidationsView(m, 60, 50);
+    // The view returns a union: a perp market takes the branch with coverage.
+    if (!("feed_coverage_pct" in v)) throw new Error("expected the perpetual branch");
+    expect(v.feed_coverage_pct).toBeCloseTo(40, 0);
+    const blind = v.venues_without_liquidation_feed;
+    expect(blind.find((b) => b.venue === "hyperliquid")?.volume_share_pct).toBeCloseTo(60, 0);
+    // A venue that traded nothing is still named, at 0 % — the list is the
+    // connected venues, not just the ones with flow.
+    expect(blind.find((b) => b.venue === "bitget-futures")?.volume_share_pct).toBe(0);
+  });
+});
+
 describe("referenceLast", () => {
   it("uses the median of each venue's latest print, not whichever venue printed last", () => {
     const spec = resolveMarket("BTC"); // all perp venues

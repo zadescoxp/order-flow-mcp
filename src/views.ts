@@ -708,10 +708,17 @@ export function liquidationsView(market: LiveMarket, windowMinutes: number, limi
   const summary = summarizeLiquidations(s.liquidations, t - windowMinutes * 60_000);
   const buckets = bucketLiquidations(s.liquidations, 60_000, Math.min(windowMinutes, 240), t);
   const feeds = market.spec.venues.filter((v) => LIQUIDATION_FEED_VENUES.has(v));
+  const blind = market.spec.venues.filter((v) => !LIQUIDATION_FEED_VENUES.has(v));
+  // Weight the blind spot by what those venues actually trade: a venue with no
+  // feed matters in proportion to its share of the flow, not as a name in a list.
+  const shares = new Map(venueSummary(s.venueBuckets, t).stats.map((v) => [v.venue, v.share]));
+  const shareOf = (vs: Venue[]) => (shares.size ? vs.reduce((a, v) => a + (shares.get(v) ?? 0), 0) : null);
   return {
     ...header(market),
     window_minutes: windowMinutes,
     venues_with_liquidation_feed: feeds,
+    venues_without_liquidation_feed: blind.map((v) => ({ venue: v, volume_share_pct: fixed((shares.get(v) ?? 0) * 100, 1) })),
+    feed_coverage_pct: fixed((shareOf(feeds) ?? NaN) * 100, 1),
     summary: {
       long_liquidated_usd: usd(summary.longNotional),
       short_liquidated_usd: usd(summary.shortNotional),
@@ -723,7 +730,7 @@ export function liquidationsView(market: LiveMarket, windowMinutes: number, limi
     per_minute: buckets.filter((b) => b.count).map((b) => [iso(b.time), sig(b.longNotional, 4), sig(b.shortNotional, 4), b.count]),
     recent_columns: ["time", "venue", "liquidated_side", "price", "qty", "usd"],
     recent: s.liquidations.slice(-limit).reverse().map((l) => [iso(l.timestamp), l.venue, l.side, p(l.price), sig(l.quantity), sig(l.quoteVolume, 4)]),
-    note: "liquidated_side 'long' = a long was force-closed (forced sell). Coverage depends on which venues publish a liquidation stream.",
+    note: "liquidated_side 'long' = a long was force-closed (forced sell). feed_coverage_pct is the share of the last 60 s of volume traded on venues that publish a liquidation stream; the rest is a blind spot, so summary and cascade_now are lower bounds. Hyperliquid in particular publishes no market-wide feed: its liquidations go to the book as ordinary market orders.",
   };
 }
 

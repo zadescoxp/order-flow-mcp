@@ -14,12 +14,38 @@ import type {
 
 const DEFAULT_FUNDING_HOURS = 8;
 
-/** Venues with a public liquidation feed (Bitget and Hyperliquid don't publish one). */
+/**
+ * Venues whose adapter emits liquidations from a public market-wide feed.
+ *
+ * Kraken tags forced closes on its own trade feed and belongs here, but the
+ * tag had to be matched as a family: the live type is "partial liquidation",
+ * so the adapter's equality test on "liquidation" never fired (see kraken.ts).
+ *
+ * Gate is deliberately NOT here even though it has a liquidation channel and
+ * an adapter that handles it. `futures.public_liquidates` acks with status
+ * "success" and then pushes nothing: 0 updates in 90 s against 273 trades on
+ * the same socket, and 0 over 12 min while Gate's own REST endpoint reported
+ * 80.1 BTC_USDT liquidations per hour. A channel that acks and stays silent
+ * must not be advertised as coverage.
+ *
+ * Bitget publishes no liquidation stream at all (see bitget.ts). Hyperliquid
+ * has no public market-wide feed either: its docs state that most liquidations
+ * are sent as market orders to the book, where they are indistinguishable from
+ * ordinary prints, and only `backstop` liquidations (below 2/3 of maintenance
+ * margin) reach the liquidator vault, readable per-address via `userFills`.
+ * Measured on the only active liquidator, 0xb0a55f13d22f66e6d495ac98113841b2326e9540,
+ * over the 492.9 h ending 2026-11-29: 4 BTC backstop liquidations, 286,863 USD
+ * in total — about 14k USD/day on an exchange carrying roughly a third of BTC
+ * perp volume. Wiring that address would advertise Hyperliquid coverage while
+ * measuring a rounding error, so it is deliberately left out and the gap is
+ * reported instead (see `liquidationsView`).
+ */
 export const LIQUIDATION_FEED_VENUES: ReadonlySet<Venue> = new Set<Venue>([
   "binance-futures",
   "bybit-futures",
   "okx-futures",
   "deribit",
+  "kraken-futures",
 ]);
 
 /** Merge a partial venue update into the last known snapshot for that venue. */

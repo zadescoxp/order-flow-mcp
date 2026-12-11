@@ -126,8 +126,11 @@ export class KrakenFuturesAdapter extends KrakenAdapter {
     if (msg.feed === "trade") {
       const t = msg as unknown as { uid: string; side: "buy" | "sell"; type: string; time: number; qty: number; price: number };
       const price = Number(t.price), qty = Number(t.qty);
-      // Kraken tags forced closes as type "liquidation"; side is the taker side.
-      if (t.type === "liquidation") {
+      // Kraken tags forced closes on the trade feed itself, and the tag is not a
+      // single literal: a scan of 1200 PF_XBTUSD trades on 2026-11-29 returned
+      // "fill" and "partial liquidation" — an equality test on "liquidation"
+      // never matched. Match the family instead. Side is the taker side.
+      if (typeof t.type === "string" && t.type.includes("liquidation")) {
         this.emitLiquidation({ id: `krl-${t.uid}`, symbol: this.symbol, timestamp: t.time, price, quantity: qty, side: t.side === "sell" ? "long" : "short" });
       }
       this.emitTrade({ id: `krf-${t.uid}`, venue: this.venue, symbol: this.symbol, timestamp: t.time, localTimestamp: Date.now(), price, quantity: qty, quoteVolume: price * qty, side: t.side, marketType: "perpetual" });
